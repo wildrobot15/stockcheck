@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
-from datetime import datetime
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 import json
 import math
 import statistics
@@ -30,97 +30,112 @@ WATCHLIST = [
 ]
 
 POSITIVE_TERMS = {
-    "surge", "beats", "growth", "strong", "up", "profit", "record", "rally",
-    "gain", "expands", "buy", "bullish", "outperform", "upgrade", "positive",
+    "surge", "beats", "growth", "strong", "up", "profit", "record", "rally", "gain",
+    "expands", "buy", "bullish", "outperform", "upgrade", "positive", "jumps", "rise",
 }
+
 NEGATIVE_TERMS = {
-    "falls", "miss", "weak", "down", "loss", "drops", "slump", "decline",
-    "bearish", "downgrade", "sell", "investigation", "fraud", "cuts", "negative",
+    "falls", "miss", "weak", "down", "loss", "drops", "slump", "decline", "bearish",
+    "downgrade", "sell", "investigation", "fraud", "cuts", "negative", "plunges", "fall",
 }
 
 
 @dataclass
-class StockSignal:
-    rank: int
-    date: str
+class CombinedSignal:
     symbol: str
     company: str
     last_close: float
     news_sentiment: float
+    momentum_1d: float
     momentum_5d: float
     momentum_20d: float
-    suggested_buy: float
-    suggested_sell: float
-    news_items: int
+    atr: float
     top_headline: str
-    composite_score: float
+    news_items: int
+    swing_score: float
+    intraday_score: float
 
 
 class StockAnalyzer:
-    def __init__(self, timeout_seconds: int = 12):
+    def __init__(self, timeout_seconds: int = 12) -> None:
         self.timeout_seconds = timeout_seconds
-        self.user_agent = "Mozilla/5.0 (StockCheckBot/1.0)"
+        self.user_agent = "Mozilla/5.0 (StockCheckBot/2.0)"
 
     def _get_json(self, url: str) -> dict:
         req = Request(url, headers={"User-Agent": self.user_agent})
-        with urlopen(req, timeout=self.timeout_seconds) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with urlopen(req, timeout=self.timeout_seconds) as response:
+            return json.loads(response.read().decode("utf-8"))
 
     def fetch_price_metrics(self, symbol: str) -> dict[str, float]:
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=4mo&interval=1d"
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=6mo&interval=1d"
         payload = self._get_json(url)
         result = payload.get("chart", {}).get("result", [None])[0]
         if not result:
             raise ValueError("No chart result")
 
         quote = result.get("indicators", {}).get("quote", [None])[0]
-        closes = [x for x in (quote.get("close") or []) if isinstance(x, (float, int))]
-        highs = [x for x in (quote.get("high") or []) if isinstance(x, (float, int))]
-        lows = [x for x in (quote.get("low") or []) if isinstance(x, (float, int))]
+        closes = [x for x in (quote.get("close") or []) if isinstance(x, (int, float))]
+        highs = [x for x in (quote.get("high") or []) if isinstance(x, (int, float))]
+        lows = [x for x in (quote.get("low") or []) if isinstance(x, (int, float))]
+
         if len(closes) < 25:
             raise ValueError("Insufficient close data")
 
-        latest = float(closes[-1])
-        m5 = (latest - float(closes[-6])) / float(closes[-6])
-        m20 = (latest - float(closes[-21])) / float(closes[-21])
+        last_close = float(closes[-1])
+        momentum_1d = (last_close - float(closes[-2])) / float(closes[-2])
+        momentum_5d = (last_close - float(closes[-6])) / float(closes[-6])
+        momentum_20d = (last_close - float(closes[-21])) / float(closes[-21])
 
-        ranges = [h - l for h, l in zip(highs[-14:], lows[-14:]) if (h is not None and l is not None)]
-        atr = statistics.mean(ranges) if ranges else latest * 0.015
+        daily_ranges = [h - l for h, l in zip(highs[-14:], lows[-14:]) if h is not None and l is not None]
+        atr = statistics.mean(daily_ranges) if daily_ranges else last_close * 0.015
 
-        return {"close": latest, "momentum_5d": m5, "momentum_20d": m20, "atr": atr}
+        if not math.isfinite(atr) or atr <= 0:
+            atr = last_close * 0.015
+
+        return {
+            "last_close": last_close,
+            "momentum_1d": momentum_1d,
+            "momentum_5d": momentum_5d,
+            "momentum_20d": momentum_20d,
+            "atr": atr,
+        }
 
     def fetch_news_headlines(self, symbol: str, company: str, limit: int = 10) -> list[str]:
         query = quote_plus(f"{company} OR {symbol.replace('.NS', '')} stock")
         url = f"https://news.google.com/rss/search?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
         req = Request(url, headers={"User-Agent": self.user_agent})
-        with urlopen(req, timeout=self.timeout_seconds) as resp:
-            xml_data = resp.read()
+        with urlopen(req, timeout=self.timeout_seconds) as response:
+            xml_data = response.read()
 
         root = ET.fromstring(xml_data)
         headlines: list[str] = []
-        for item in root.findall("./channel/item/title"):
-            if item.text:
-                headlines.append(item.text.strip())
-                if len(headlines) >= limit:
-                    break
+        for title_node in root.findall("./channel/item/title"):
+            if title_node.text:
+                headlines.append(title_node.text.strip())
+            if len(headlines) >= limit:
+                break
+
         return headlines
 
     @staticmethod
     def score_headlines(headlines: Iterable[str]) -> float:
-        scores = []
-        for line in headlines:
-            tokens = {token.strip(".,:;!?()[]{}\"'").lower() for token in line.split()}
-            pos = len(tokens.intersection(POSITIVE_TERMS))
-            neg = len(tokens.intersection(NEGATIVE_TERMS))
-            if pos == 0 and neg == 0:
+        scores: list[float] = []
+        for headline in headlines:
+            words = {word.strip(".,:;!?()[]{}\"'").lower() for word in headline.split()}
+            pos_hits = len(words.intersection(POSITIVE_TERMS))
+            neg_hits = len(words.intersection(NEGATIVE_TERMS))
+            if pos_hits == 0 and neg_hits == 0:
                 scores.append(0.0)
-            else:
-                scores.append((pos - neg) / (pos + neg))
+                continue
+            scores.append((pos_hits - neg_hits) / max(pos_hits + neg_hits, 1))
+
         if not scores:
             return 0.0
-        return max(min(sum(scores) / len(scores), 1.0), -1.0)
 
-    def build_signal(self, symbol: str, company: str) -> dict:
+        avg = sum(scores) / len(scores)
+        return max(min(avg, 1.0), -1.0)
+
+    def build_combined_signal(self, symbol: str, company: str) -> CombinedSignal:
         metrics = self.fetch_price_metrics(symbol)
         try:
             headlines = self.fetch_news_headlines(symbol, company)
@@ -128,40 +143,97 @@ class StockAnalyzer:
             headlines = []
 
         sentiment = self.score_headlines(headlines)
-        momentum_score = 0.6 * metrics["momentum_5d"] + 0.4 * metrics["momentum_20d"]
-        score = 0.55 * sentiment + 0.45 * momentum_score
 
-        close = metrics["close"]
-        atr = metrics["atr"] if metrics["atr"] > 0 and math.isfinite(metrics["atr"]) else close * 0.015
-        buy = max(close - 0.6 * atr, close * 0.985)
-        sell = close + 1.3 * atr
+        swing_score = (0.55 * sentiment) + (0.30 * metrics["momentum_5d"]) + (0.15 * metrics["momentum_20d"])
+        intraday_score = (0.45 * sentiment) + (0.35 * metrics["momentum_1d"]) + (0.20 * metrics["momentum_5d"])
 
-        return {
-            "symbol": symbol,
-            "company": company,
-            "last_close": round(close, 2),
-            "news_sentiment": round(sentiment, 3),
-            "momentum_5d": round(metrics["momentum_5d"] * 100, 2),
-            "momentum_20d": round(metrics["momentum_20d"] * 100, 2),
-            "suggested_buy": round(buy, 2),
-            "suggested_sell": round(sell, 2),
-            "news_items": len(headlines),
-            "top_headline": headlines[0] if headlines else "No recent headline found",
-            "composite_score": round(score, 4),
-        }
+        return CombinedSignal(
+            symbol=symbol,
+            company=company,
+            last_close=round(metrics["last_close"], 2),
+            news_sentiment=round(sentiment, 3),
+            momentum_1d=round(metrics["momentum_1d"] * 100, 2),
+            momentum_5d=round(metrics["momentum_5d"] * 100, 2),
+            momentum_20d=round(metrics["momentum_20d"] * 100, 2),
+            atr=round(metrics["atr"], 2),
+            top_headline=headlines[0] if headlines else "No recent headline found",
+            news_items=len(headlines),
+            swing_score=round(swing_score, 4),
+            intraday_score=round(intraday_score, 4),
+        )
 
-    def top_signals(self, limit: int = 5) -> list[dict]:
-        rows: list[dict] = []
+    def _scan_all(self) -> list[CombinedSignal]:
+        signals: list[CombinedSignal] = []
         for symbol, company in WATCHLIST:
             try:
-                rows.append(self.build_signal(symbol, company))
+                signals.append(self.build_combined_signal(symbol, company))
             except Exception:
                 continue
+        return signals
 
-        rows.sort(key=lambda x: x["composite_score"], reverse=True)
-        today = datetime.now().strftime("%Y-%m-%d")
-        out: list[dict] = []
-        for idx, row in enumerate(rows[:limit], start=1):
-            signal = StockSignal(rank=idx, date=today, **row)
-            out.append(asdict(signal))
-        return out
+    @staticmethod
+    def _next_trading_label() -> str:
+        date = datetime.now().date() + timedelta(days=1)
+        while date.weekday() >= 5:
+            date += timedelta(days=1)
+        return date.isoformat()
+
+    def top_recommendations(self, limit: int = 5) -> dict[str, list[dict]]:
+        signals = self._scan_all()
+        if not signals:
+            return {"swing": [], "intraday": []}
+
+        day_label = self._next_trading_label()
+
+        swing_sorted = sorted(signals, key=lambda item: item.swing_score, reverse=True)[:limit]
+        intraday_sorted = sorted(signals, key=lambda item: item.intraday_score, reverse=True)[:limit]
+
+        swing_rows: list[dict] = []
+        for rank, signal in enumerate(swing_sorted, start=1):
+            base = asdict(signal)
+            buy_price = max(signal.last_close - 0.6 * signal.atr, signal.last_close * 0.985)
+            sell_price = signal.last_close + 1.3 * signal.atr
+            swing_rows.append(
+                {
+                    "rank": rank,
+                    "for_date": day_label,
+                    "symbol": base["symbol"],
+                    "company": base["company"],
+                    "last_close": base["last_close"],
+                    "news_sentiment": base["news_sentiment"],
+                    "momentum_5d_pct": base["momentum_5d"],
+                    "momentum_20d_pct": base["momentum_20d"],
+                    "suggested_buy": round(buy_price, 2),
+                    "suggested_sell": round(sell_price, 2),
+                    "news_items": base["news_items"],
+                    "top_headline": base["top_headline"],
+                    "score": base["swing_score"],
+                }
+            )
+
+        intraday_rows: list[dict] = []
+        for rank, signal in enumerate(intraday_sorted, start=1):
+            base = asdict(signal)
+            entry = max(signal.last_close - 0.25 * signal.atr, signal.last_close * 0.992)
+            target = signal.last_close + 0.55 * signal.atr
+            stoploss = min(signal.last_close - 0.55 * signal.atr, signal.last_close * 0.99)
+            intraday_rows.append(
+                {
+                    "rank": rank,
+                    "for_date": day_label,
+                    "symbol": base["symbol"],
+                    "company": base["company"],
+                    "last_close": base["last_close"],
+                    "news_sentiment": base["news_sentiment"],
+                    "momentum_1d_pct": base["momentum_1d"],
+                    "momentum_5d_pct": base["momentum_5d"],
+                    "suggested_entry": round(entry, 2),
+                    "target": round(target, 2),
+                    "stop_loss": round(stoploss, 2),
+                    "news_items": base["news_items"],
+                    "top_headline": base["top_headline"],
+                    "score": base["intraday_score"],
+                }
+            )
+
+        return {"swing": swing_rows, "intraday": intraday_rows}

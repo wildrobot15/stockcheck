@@ -12,23 +12,24 @@ HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Indian Swing Trade Stock Finder</title>
+  <title>Indian Stock Ideas: Swing + Intraday (T+1)</title>
   <style>
     body { font-family: Arial, sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; }
     h1 { margin-bottom: 8px; }
+    h2 { margin-top: 28px; }
     .row { display: flex; align-items: center; gap: 12px; margin: 16px 0; }
     button { background: #2563eb; color: #fff; border: 0; padding: 10px 16px; border-radius: 8px; cursor: pointer; }
     select { padding: 8px; border-radius: 8px; }
     .card { background: white; border-radius: 12px; padding: 14px; margin: 16px 0; box-shadow: 0 2px 10px rgba(0,0,0,0.06); }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; background: white; }
-    th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; background: white; margin-top: 10px; }
+    th, td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; vertical-align: top; }
     th { background: #eff6ff; }
     .muted { color: #475569; }
   </style>
 </head>
 <body>
-  <h1>📈 Indian Swing Trade Stock Finder</h1>
-  <p class="muted">Scans internet news + market momentum and returns top Indian stocks for next-day swing trading.</p>
+  <h1>📈 Indian Stock Ideas for T+1 Day</h1>
+  <p class="muted">Get top stocks for both <b>swing trade</b> and <b>intraday trade</b> using latest headlines + momentum.</p>
 
   <div class="row">
     <label>Top stocks:</label>
@@ -39,41 +40,64 @@ HTML = """<!doctype html>
     <span id="status" class="muted"></span>
   </div>
 
-  <div id="best" class="card" style="display:none"></div>
-  <div id="table"></div>
+  <div id="bestSwing" class="card" style="display:none"></div>
+  <div id="bestIntraday" class="card" style="display:none"></div>
+
+  <h2>Top Swing Trade Stocks (T+1)</h2>
+  <div id="swingTable"></div>
+
+  <h2>Top Intraday Stocks (T+1)</h2>
+  <div id="intradayTable"></div>
 
   <p class="muted">Disclaimer: This app is an educational prototype and not investment advice.</p>
 
   <script>
     async function scan() {
       const limit = document.getElementById('limit').value;
-      document.getElementById('status').textContent = 'Scanning...';
+      document.getElementById('status').textContent = 'Scanning market + news...';
       const res = await fetch('/api/top?limit=' + encodeURIComponent(limit));
       const data = await res.json();
       document.getElementById('status').textContent = data.error ? data.error : ('Updated: ' + new Date().toLocaleString());
-      render(data.rows || []);
+      render(data.swing || [], data.intraday || []);
     }
 
-    function render(rows) {
-      const bestEl = document.getElementById('best');
-      const tableEl = document.getElementById('table');
+    function renderTable(targetId, rows) {
+      const tableEl = document.getElementById(targetId);
       if (!rows.length) {
-        bestEl.style.display = 'none';
         tableEl.innerHTML = '<div class="card">No data available right now. Please retry.</div>';
         return;
       }
-
-      const best = rows[0];
-      bestEl.style.display = 'block';
-      bestEl.innerHTML = `<b>Best candidate today:</b> ${best.symbol} (${best.company}) | Buy near <b>₹${best.suggested_buy}</b>, target <b>₹${best.suggested_sell}</b>`;
-
       const headers = Object.keys(rows[0]);
       let html = '<table><thead><tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr></thead><tbody>';
-      for (const r of rows) {
-        html += '<tr>' + headers.map(h => `<td>${String(r[h])}</td>`).join('') + '</tr>';
+      for (const row of rows) {
+        html += '<tr>' + headers.map(h => `<td>${String(row[h])}</td>`).join('') + '</tr>';
       }
       html += '</tbody></table>';
       tableEl.innerHTML = html;
+    }
+
+    function render(swingRows, intradayRows) {
+      const bestSwingEl = document.getElementById('bestSwing');
+      const bestIntradayEl = document.getElementById('bestIntraday');
+
+      if (swingRows.length) {
+        const best = swingRows[0];
+        bestSwingEl.style.display = 'block';
+        bestSwingEl.innerHTML = `<b>Best Swing Candidate (T+1 ${best.for_date}):</b> ${best.symbol} (${best.company}) | Buy near <b>₹${best.suggested_buy}</b>, target <b>₹${best.suggested_sell}</b>`;
+      } else {
+        bestSwingEl.style.display = 'none';
+      }
+
+      if (intradayRows.length) {
+        const best = intradayRows[0];
+        bestIntradayEl.style.display = 'block';
+        bestIntradayEl.innerHTML = `<b>Best Intraday Candidate (T+1 ${best.for_date}):</b> ${best.symbol} (${best.company}) | Entry <b>₹${best.suggested_entry}</b>, target <b>₹${best.target}</b>, stop-loss <b>₹${best.stop_loss}</b>`;
+      } else {
+        bestIntradayEl.style.display = 'none';
+      }
+
+      renderTable('swingTable', swingRows);
+      renderTable('intradayTable', intradayRows);
     }
   </script>
 </body>
@@ -94,6 +118,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+
         if parsed.path == "/":
             body = HTML.encode("utf-8")
             self.send_response(200)
@@ -111,10 +136,10 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 5
 
             try:
-                rows = self.analyzer.top_signals(limit=limit)
-                self._json({"rows": rows})
+                result = self.analyzer.top_recommendations(limit=limit)
+                self._json(result)
             except Exception as exc:
-                self._json({"rows": [], "error": f"Scan failed: {exc}"}, status=500)
+                self._json({"swing": [], "intraday": [], "error": f"Scan failed: {exc}"}, status=500)
             return
 
         self.send_response(404)

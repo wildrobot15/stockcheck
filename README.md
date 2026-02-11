@@ -1,37 +1,56 @@
-# Indian Swing Trade Stock Finder
+# Indian Stock Finder (Swing + Intraday for T+1)
 
-A lightweight web app that ranks the **top 5 Indian stocks** for next-day swing trading using:
+This app scans Indian large-cap stocks and suggests the **top 5 stocks** for the next trading day (**Today + 1 day**) for:
 
-- recent market momentum
-- latest internet news headlines sentiment
-- suggested buy/sell levels
+- Swing trade ideas
+- Intraday trade ideas
+
+It uses:
+
+- latest internet news sentiment (Google News RSS)
+- recent price momentum (Yahoo Finance chart API)
+- volatility-based levels for buy/entry, target, and stop-loss
 
 > ⚠️ Educational prototype only. Not investment advice.
 
-## Features
-
-- Scans a built-in watchlist of major NSE stocks.
-- Pulls recent daily prices from Yahoo Finance chart API.
-- Pulls latest headlines from Google News RSS.
-- Scores each stock with a composite model (`55% news + 45% momentum`).
-- Shows best candidate + table of top N stocks (default 5).
-
-## Run
+## How to run the app
 
 ```bash
-python app.py
+cd /workspace/stockcheck
+python3 app.py
 ```
 
 Then open:
 
 - `http://localhost:8501`
 
-## API endpoint
+Click **Run Daily Scan** to fetch recommendations.
 
-- `GET /api/top?limit=5`
+## What the app shows
 
-Returns JSON rows with rank, symbol, score, news sentiment, and suggested buy/sell prices.
+1. **Top Swing Trade Stocks (T+1)**
+   - Suggested buy price
+   - Suggested sell price
+2. **Top Intraday Stocks (T+1)**
+   - Suggested entry
+   - Suggested target
+   - Suggested stop-loss
 
-## Customize
+Both sections show top 5 by default (configurable from 3 to 10).
 
-Edit `WATCHLIST` in `stock_analyzer.py` to add/remove stocks.
+## API
+
+### Get both swing and intraday recommendations
+
+```bash
+curl "http://localhost:8501/api/top?limit=5"
+```
+
+Response shape:
+
+- `swing`: list of top swing candidates
+- `intraday`: list of top intraday candidates
+
+## Customize watchlist
+
+Edit `WATCHLIST` in `stock_analyzer.py`.
